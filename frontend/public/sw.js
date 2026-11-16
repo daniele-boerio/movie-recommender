@@ -5,7 +5,7 @@
    - Asset statici (nomi con hash): cache-first. Si mettono in cache solo risposte OK, e a
      ogni nuova versione dell'app si buttano gli asset che l'index.html non usa più: prima
      ogni deploy lasciava nel browser i file della versione precedente, per sempre. */
-const CACHE = 'watchnext-v2';
+const CACHE = 'watchnext-v3'; // v3: nuova icona (le icone sono cache-first)
 const SHELL = ['/', '/index.html', '/icon-192.png', '/icon-512.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
