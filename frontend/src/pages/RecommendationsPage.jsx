@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { Sparkles, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { api } from '../api';
 import { useApp } from '../App';
+import { useAuth } from '../AuthContext';
 import MediaCard from '../components/MediaCard';
 
 const VOTE_OPTIONS = [0, 6, 7, 8];
@@ -25,15 +26,24 @@ function storedFilters() {
   }
 }
 
+const REC_CACHE_MS = 15 * 60 * 1000;
+let recCache = { key: null, results: [], at: 0 };
+// L'utente nella chiave: la cache vive nel modulo, quindi sopravvive a un cambio di account.
+const cacheKey = (userId, filters) => JSON.stringify([userId, filters]);
+
 export default function RecommendationsPage() {
   const { watchedMap } = useApp();
-  const [results, setResults] = useState([]);
+  const { user } = useAuth();
+  const [filters, setFilters] = useState(storedFilters);
+  const [results, setResults] = useState(() =>
+    recCache.key === cacheKey(user?.id, filters) ? recCache.results : []
+  );
   const [loading, setLoading] = useState(false);
   const [genres, setGenres] = useState([]);
   const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState(storedFilters);
 
   const watchedCount = Object.keys(watchedMap).length;
+  const hasWatched = watchedCount > 0;
   const set = (patch) => setFilters((f) => ({ ...f, ...patch }));
 
   const filtersActive =
@@ -65,8 +75,16 @@ export default function RecommendationsPage() {
     }
   }, [filters]);
 
-  async function loadRecs() {
-    if (watchedCount === 0) return;
+  // Ultimi consigli calcolati, tenuti fuori dal componente: tornando su "Per te" da
+  // un'altra pagina si vedono subito, senza ricalcolare (il calcolo chiede decine di titoli
+  // a TMDB). Si ricalcola cambiando i filtri, con "Aggiorna" o dopo 15 minuti.
+  async function loadRecs({ force = false } = {}) {
+    if (!hasWatched) return;
+    const key = cacheKey(user?.id, filters);
+    if (!force && recCache.key === key && Date.now() - recCache.at < REC_CACHE_MS) {
+      setResults(recCache.results);
+      return;
+    }
     setLoading(true);
     try {
       // I filtri vanno al backend, non applicati qui: devono togliere i candidati *prima*
@@ -79,7 +97,9 @@ export default function RecommendationsPage() {
         year_from: filters.yearFrom,
         year_to: filters.yearTo,
       });
-      setResults(data.results || []);
+      const res = data.results || [];
+      recCache = { key, results: res, at: Date.now() };
+      setResults(res);
     } catch {
       setResults([]);
     } finally {
@@ -88,11 +108,14 @@ export default function RecommendationsPage() {
   }
 
   // Debounce: cliccare tre generi di fila non deve far ricalcolare tre volte.
+  // Dipende da `hasWatched` e non dal numero di visti: segnare un consiglio come visto
+  // ricaricava tutta la pagina (spinner, lista nuova, scroll perso). Ora la card resta
+  // dov'è col segno di spunta, e i consigli si aggiornano col tasto "Aggiorna".
   useEffect(() => {
     const t = setTimeout(loadRecs, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchedCount, filters]);
+  }, [hasWatched, filters]);
 
   const toggleGenre = (id) =>
     set({
@@ -146,7 +169,7 @@ export default function RecommendationsPage() {
                 <SlidersHorizontal size={15} />
                 Filtri
               </button>
-              <button className="btn btn-secondary" onClick={loadRecs} disabled={loading}>
+              <button className="btn btn-secondary" onClick={() => loadRecs({ force: true })} disabled={loading}>
                 <RefreshCw size={16} className={loading ? 'spinning' : ''} />
                 Aggiorna
               </button>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, createContext, useContext } from 'react';
 import { Routes, Route, NavLink, Navigate } from 'react-router-dom';
 import { Film, Bookmark, BookmarkCheck, Sparkles, TrendingUp, BarChart3, CalendarDays, ListChecks, Users, Bell, Settings, LogOut, Menu, BookOpen } from 'lucide-react';
 import { api } from './api';
@@ -114,101 +114,102 @@ function AuthenticatedApp() {
     }, 3000);
   }, []);
 
-  const toggleWatched = useCallback(async (item) => {
-    const key = `${item.tmdb_id || item.id}-${item.media_type}`;
-    const tmdbId = item.tmdb_id || item.id;
+  // Le mappe correnti lette dai toggle senza ricrearli a ogni cambio (e senza leggere
+  // valori vecchi se l'utente clicca due card di fila).
+  const watchedRef = useRef(watchedMap);
+  const watchlistRef = useRef(watchlistMap);
+  watchedRef.current = watchedMap;
+  watchlistRef.current = watchlistMap;
 
-    if (watchedMap[key]) {
+  // Aggiornamenti ottimistici: la card cambia subito, la chiamata parte in background e
+  // solo se fallisce si torna indietro. Prima l'interfaccia aspettava la risposta del
+  // server a ogni click, e tutto sembrava lento.
+  const toPayload = (item) => ({
+    tmdb_id: item.tmdb_id || item.id,
+    media_type: item.media_type,
+    title: item.title || item.name || '',
+    poster_path: item.poster_path || null,
+    vote_average: item.vote_average || null,
+    overview: item.overview || null,
+    genre_ids: JSON.stringify(item.genre_ids || []),
+    release_date: item.release_date || item.first_air_date || null,
+    rating: null,
+  });
+
+  const withKey = (setter, key, value) =>
+    setter((prev) => {
+      const next = { ...prev };
+      if (value === undefined) delete next[key];
+      else next[key] = value;
+      return next;
+    });
+
+  const toggleWatched = useCallback(async (item) => {
+    const tmdbId = item.tmdb_id || item.id;
+    const key = `${tmdbId}-${item.media_type}`;
+    const prevWatched = watchedRef.current[key];
+    const prevWatchlist = watchlistRef.current[key];
+
+    if (prevWatched) {
+      withKey(setWatchedMap, key, undefined);
       try {
         await api.removeWatched(tmdbId, item.media_type);
-        setWatchedMap((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
         addToast('Rimosso dalla lista');
       } catch {
+        withKey(setWatchedMap, key, prevWatched);
         addToast('Errore nella rimozione', 'error');
       }
-    } else {
-      const payload = {
-        tmdb_id: tmdbId,
-        media_type: item.media_type,
-        title: item.title || item.name || '',
-        poster_path: item.poster_path || null,
-        vote_average: item.vote_average || null,
-        overview: item.overview || null,
-        genre_ids: JSON.stringify(item.genre_ids || []),
-        release_date: item.release_date || item.first_air_date || null,
-        rating: null,
-      };
-      const wasInWatchlist = !!watchlistMap[key];
-      try {
-        await api.addWatched(payload);
-        setWatchedMap((prev) => ({ ...prev, [key]: payload }));
-        // Se era tra i "da vedere", il backend l'ha spostato: togliamolo di lì anche qui.
-        if (wasInWatchlist) {
-          setWatchlistMap((prev) => {
-            const next = { ...prev };
-            delete next[key];
-            return next;
-          });
-        }
-        addToast(wasInWatchlist ? 'Segnato come visto ✓' : 'Aggiunto ai visti ✓');
-      } catch (e) {
-        if (e.message.includes('409') || e.message.includes('Già')) {
-          addToast('Già nella lista', 'error');
-        } else {
-          addToast('Errore', 'error');
-        }
-      }
+      return;
     }
-  }, [watchedMap, watchlistMap, addToast]);
+
+    const payload = toPayload(item);
+    // added_at locale: il Diario e l'ordinamento "recenti" lo usano subito.
+    withKey(setWatchedMap, key, { ...payload, added_at: new Date().toISOString() });
+    // Se era tra i "da vedere", il backend lo sposta: togliamolo di lì anche qui.
+    if (prevWatchlist) withKey(setWatchlistMap, key, undefined);
+    try {
+      await api.addWatched(payload);
+      addToast(prevWatchlist ? 'Segnato come visto ✓' : 'Aggiunto ai visti ✓');
+    } catch (e) {
+      const already = e.message.includes('409') || e.message.includes('Già');
+      if (!already) {
+        withKey(setWatchedMap, key, undefined);
+        if (prevWatchlist) withKey(setWatchlistMap, key, prevWatchlist);
+      }
+      addToast(already ? 'Già nella lista' : 'Errore', 'error');
+    }
+  }, [addToast]);
 
   const toggleWatchlist = useCallback(async (item) => {
-    const key = `${item.tmdb_id || item.id}-${item.media_type}`;
     const tmdbId = item.tmdb_id || item.id;
+    const key = `${tmdbId}-${item.media_type}`;
+    const prev = watchlistRef.current[key];
 
-    if (watchlistMap[key]) {
+    if (prev) {
+      withKey(setWatchlistMap, key, undefined);
       try {
         await api.removeWatchlist(tmdbId, item.media_type);
-        setWatchlistMap((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
         addToast('Rimosso da "Da vedere"');
       } catch {
+        withKey(setWatchlistMap, key, prev);
         addToast('Errore nella rimozione', 'error');
       }
-    } else {
-      const payload = {
-        tmdb_id: tmdbId,
-        media_type: item.media_type,
-        title: item.title || item.name || '',
-        poster_path: item.poster_path || null,
-        vote_average: item.vote_average || null,
-        overview: item.overview || null,
-        genre_ids: JSON.stringify(item.genre_ids || []),
-        release_date: item.release_date || item.first_air_date || null,
-        rating: null,
-      };
-      try {
-        await api.addWatchlist(payload);
-        setWatchlistMap((prev) => ({ ...prev, [key]: payload }));
-        addToast('Aggiunto a "Da vedere" ✓');
-      } catch (e) {
-        // Il backend rifiuta con 409 se il titolo è già nei visti.
-        if (e.message.includes('visti')) {
-          addToast('È già nei tuoi visti', 'error');
-        } else if (e.message.includes('409') || e.message.includes('Già')) {
-          addToast('Già in "Da vedere"', 'error');
-        } else {
-          addToast('Errore', 'error');
-        }
-      }
+      return;
     }
-  }, [watchlistMap, addToast]);
+
+    const payload = toPayload(item);
+    withKey(setWatchlistMap, key, { ...payload, added_at: new Date().toISOString() });
+    try {
+      await api.addWatchlist(payload);
+      addToast('Aggiunto a "Da vedere" ✓');
+    } catch (e) {
+      // Il backend rifiuta con 409 se il titolo è già nei visti.
+      const inWatched = e.message.includes('visti');
+      const already = !inWatched && (e.message.includes('409') || e.message.includes('Già'));
+      if (!already) withKey(setWatchlistMap, key, undefined);
+      addToast(inWatched ? 'È già nei tuoi visti' : already ? 'Già in "Da vedere"' : 'Errore', 'error');
+    }
+  }, [addToast]);
 
   const updateRating = useCallback(async (tmdbId, mediaType, rating) => {
     try {
@@ -223,7 +224,8 @@ function AuthenticatedApp() {
     }
   }, [addToast]);
 
-  const ctx = {
+  // Memo: senza, ogni toast o apertura del menu ridisegnava tutte le card dell'app.
+  const ctx = useMemo(() => ({
     watchedMap,
     watchlistMap,
     isWatched,
@@ -236,7 +238,7 @@ function AuthenticatedApp() {
     refreshNotifications,
     setSelectedItem,
     addToast,
-  };
+  }), [watchedMap, watchlistMap, isWatched, isInWatchlist, toggleWatched, toggleWatchlist, updateRating, reloadLists, notifUnread, refreshNotifications, setSelectedItem, addToast]);
 
   const navLinks = [
     { to: '/', icon: TrendingUp, label: 'Scopri' },
